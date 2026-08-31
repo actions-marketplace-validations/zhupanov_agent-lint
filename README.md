@@ -1,20 +1,22 @@
 # Agent Lint
 
-- A linter for [Claude Code](https://docs.anthropic.com/en/docs/claude-code)
-  configuration and plugins.
-- Validates `.claude/` and `.claude-plugin/`.
+- A linter for Claude Code, Cursor, and Codex configuration.
+- Validates `.claude/`, `.claude-plugin/`, `.cursor/`, `.cursorrules`,
+  `.codex/`, `.codex-plugin/`, `AGENTS.md`, `.agents/skills/`, and MCP
+  configuration.
 - Implemented in Rust, and fully configurable.
 
 ## Features
 
-- **104 lint rules** across 9 categories (Manifest, Hooks, Skills, Agents,
-  Hygiene, Email, User Config, Slack, Docs)
+- **~300 lint rules**, backed by a complete live registry and documented in the
+  [rules reference](docs/rules.md)
 - **Two lint modes**:
-  - **Basic mode** -- validates `.claude/` contents (settings, hooks, private
-    skill frontmatter, script references, executability)
+  - **Basic mode** -- validates detected Claude, Cursor, Codex, and standalone
+    MCP configuration
   - **Plugin mode** -- runs the full rule suite when `.claude-plugin/` is
     present
 - **Configurable** -- suppress or downgrade rules via `agent-lint.toml`
+- **Focused execution** -- run selected rules by code or name with `--only`
 - **GitHub Action** for CI integration
 - **Cross-platform** binaries (Linux x86_64/aarch64, macOS aarch64)
 
@@ -26,9 +28,9 @@ The recommended ways to use agent-lint are via
 ### GitHub Action
 
 ```yaml
-- uses: zhupanov/agent-lint@v2
+- uses: zhupanov/agent-lint@v4
   with:
-    version: "2.3.5"
+    version: "4.0.3"
     path: "."
 ```
 
@@ -42,12 +44,12 @@ Add to your `.pre-commit-config.yaml`:
 ```yaml
 repos:
   - repo: https://github.com/zhupanov/agent-lint
-    rev: v2.3.5  # pin to exact version
+    rev: v4.0.3  # pin to exact version
     hooks:
       - id: agent-lint
 ```
 
-> **Pin to an exact version** (e.g., `rev: v2.3.5`) to protect your
+> **Pin to an exact version** (e.g., `rev: v4.0.3`) to protect your
 > workflow from breaking changes. agent-lint is under active development
 > and minor/patch releases may change lint behavior. Run
 > `pre-commit autoupdate` when you are ready to upgrade.
@@ -60,14 +62,17 @@ and caches it. Pass CLI flags via `args`:
         args: [--pedantic]
 ```
 
-### Install on macOS
+### Install or upgrade on macOS
+
+Clone this repository, authenticate the GitHub CLI, and run the release
+installer from the repository root in a terminal:
 
 ```bash
-curl -fsSL "$(curl -fsSL https://api.github.com/repos/zhupanov/agent-lint/releases/latest \
-  | grep -o 'https://[^"]*aarch64-apple-darwin.tar.gz')" -o /tmp/agent-lint.tar.gz
-tar -xzf /tmp/agent-lint.tar.gz -C /tmp
-sudo mv /tmp/agent-lint /usr/local/bin/agent-lint
+sudo .claude/skills/upgrade-agent-lint/scripts/upgrade-agent-lint.sh
 ```
+
+The command downloads and verifies the latest published release before
+installing it to `/usr/local/bin/agent-lint`. Run the same command to upgrade.
 
 ### CLI
 
@@ -77,25 +82,40 @@ agent-lint [OPTIONS] [PATH]
 
 If `PATH` is omitted, the current directory is used. The tool detects the
 repo root and selects Basic or Plugin mode automatically based on the
-presence of `.claude-plugin/`.
+configuration it finds.
 
-See [CLI Reference](docs/cli.md) for flags, exit codes, and `--autofix`.
+See [CLI Reference](docs/cli.md) for flags, exit codes, autofix, focused
+`--only` runs, and machine-readable output. Use
+`agent-lint --format json .` for the versioned diagnostic payload; its
+checked-in schema and examples are in
+[JSON Diagnostic Output](docs/json-output.md).
 
 ## Lint Rules
 
-Agent Lint ships **104 rules** organized into 9 categories:
+Agent Lint ships 294 rules organized into 19 code-prefix categories. A category
+is one rule-code prefix in the registry (for example, `S`, `CX`, or `I`).
 
 | Category | Prefix | Rules | Description |
 |----------|--------|-------|-------------|
-| Manifest | M | 11 | `plugin.json` and `marketplace.json` validation |
-| Hooks | H | 7 | `hooks.json` and `settings.json` hook paths |
-| Skills | S | 57 | Skill frontmatter, naming, descriptions, body content, security |
-| Agents | A | 11 | Agent frontmatter, templates, description quality, name format |
-| Hygiene | G | 7 | `$PWD` hygiene, script integrity, executability, dead scripts, TODO detection |
-| Email | E | 1 | Email format validation |
-| User Config | U | 6 | `userConfig` structure and env var mapping |
-| Slack | K | 1 | Slack fallback consistency |
-| Docs | D | 3 | Docs file references, CLAUDE.md size, TODO detection |
+| Manifest | M | 24 | `plugin.json` and `marketplace.json` validation, component path safety |
+| Hooks | H | 26 | `hooks.json` / `settings.json` hook paths and hook object schema |
+| Skills | S | 68 | Skill frontmatter, prompt contracts, execution fields, descriptions, shell fences, security |
+| Agents | A | 31 | Agent frontmatter, field values, tool/evidence/stop contracts, templates, description quality |
+| Prompt Content | Q | 6 | Fence-aware quality checks shared by Claude instructions, skill bodies, and agent bodies |
+| Claude Rules | R | 3 | `.claude/rules/` frontmatter, paths contract, and fields |
+| Output Styles | O | 5 | `.claude/output-styles/` frontmatter and body |
+| Settings | T | 2 | `.claude/settings.json` / `settings.local.json` field values |
+| Hygiene | G | 12 | Plugin path-root hygiene, script integrity, portability, GitHub payload safety, TODO detection |
+| Email | E | 2 | Email metadata type and format validation |
+| User Config | U | 8 | `userConfig` structure, key format, option shapes, and secret-safe defaults |
+| MCP | P | 14 | MCP server configuration, transport, security, and compatibility |
+| Codex | CX | 53 | Codex configuration, instructions, plugins, and skills |
+| Shared Instruction Files | I | 4 | Shared instruction-file content, secrets, path references, and generic-only guidance |
+| Cursor Rules | CU | 19 | Cursor rules, hooks, subagents, and cloud environment configuration |
+| Cursor Skills | CR-SK | 1 | Unsupported Cursor skill frontmatter fields |
+| Docs | D | 5 | Docs pointers, CLAUDE.md import closure and size, TODO detection |
+| Markdown Structure | X | 5 | Strict YAML frontmatter, unclosed fences, XML tag balance |
+| Link/import integrity | L | 6 | `@import` graph (missing, circular, depth, duplicate) and markdown-link/script integrity for instruction files |
 
 For the complete rule table with codes, names, defaults, and auto-fixable
 rules, see **[docs/rules.md](docs/rules.md)**.
@@ -104,15 +124,38 @@ rules, see **[docs/rules.md](docs/rules.md)**.
 
 | Mode | Trigger | Scope |
 |------|---------|-------|
-| **Basic** | `.claude/` directory exists | Settings hooks, private skill frontmatter, script refs, executability, always-mode S-rules |
-| **Plugin** | `.claude-plugin/` directory exists | All 104 rules including manifest, agents, hygiene, and plugin-only S-rules |
+| **Basic** | Claude, Cursor, Codex, or MCP configuration is present | Detected platform configuration plus always-mode Claude rules |
+| **Plugin** | `.claude-plugin/` directory exists | All registered rules including manifest, agents, hygiene, MCP, and plugin-only S- and L-rules |
 
-If neither directory exists, the tool prints "Nothing to lint" and exits 0.
+If no supported agent or MCP configuration exists, the tool prints "Nothing to lint" and exits 0.
+
+## Scope and Non-Goals
+
+Agent Lint performs deterministic static validation of repository configuration
+and documentation. It does not execute or evaluate an agent at runtime, and a
+clean lint result is not a safety or correctness proof for an agent, model,
+tool, command, or deployment.
+
+[Larch](https://github.com/character-ai/larch) is the separate downstream
+`character-ai/larch` repository. It consumes related lint behavior, but
+"Larch" is not another name for Agent Lint.
 
 ## Configuration
 
 Agent Lint reads an optional **`agent-lint.toml`** from the repository root
-to suppress, promote, or downgrade rules and exclude files from linting.
+to suppress, promote, or downgrade rules, suppress selected rules for matching
+files, and exclude files from every applicable validator.
+
+```toml
+[lint]
+suppress = ["M001"]
+exclude = ["generated/**"]
+
+[[lint.overrides]]
+files = ["vendor/**/SKILL.md"]
+suppress = ["S033", "desc-too-long"]
+reason = "upstream-owned metadata"
+```
 
 See [Configuration docs](docs/configuration.md) for the full reference.
 
@@ -121,7 +164,11 @@ See [Configuration docs](docs/configuration.md) for the full reference.
 | Document | Description |
 |----------|-------------|
 | [Rules Reference](docs/rules.md) | Complete rule table with codes, names, defaults, and auto-fixable rules |
-| [CLI Reference](docs/cli.md) | Flags, exit codes, `--autofix`, `--list-scripts` |
+| [CLI Reference](docs/cli.md) | Flags, exit codes, `--only`, diagnostic formats, `--autofix`, and utility commands |
+| [JSON Output](docs/json-output.md) | Versioned machine-readable diagnostic schema and examples |
 | [GitHub Action](docs/github-action.md) | Action inputs, token configuration, adding CI to your repo |
-| [Configuration](docs/configuration.md) | `agent-lint.toml` format, rule identifiers, file exclusion, strictness modes |
+| [Configuration](docs/configuration.md) | `agent-lint.toml` format, rule identifiers, per-file suppression, file exclusion, strictness modes |
+| [YAML parser policy](docs/yaml.md) | Parser selection, compatibility behavior, and input limits |
 | [Development](docs/development.md) | Local setup, Makefile targets, project structure, CI/CD |
+| [Architectural Guidelines](ARCHITECTURAL_GUIDELINES.md) | Preferred design, ownership, testing, and change practices |
+| [Architectural Invariants](ARCHITECTURAL_INVARIANTS.md) | Absolute contracts for the lint pipeline and public behavior |
