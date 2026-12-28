@@ -67,10 +67,10 @@ pub(super) fn validate_nested_references(
             // Check the file once for nesting, cache result
             if !checked.contains(rel) {
                 checked.insert(rel.clone());
-                if let Ok(content) = fs::read_to_string(rel_path) {
-                    if contains_shared_md_ref(&content, base_dir) {
-                        nested.insert(rel.clone());
-                    }
+                if let Ok(content) = fs::read_to_string(rel_path)
+                    && contains_shared_md_ref(&content, base_dir)
+                {
+                    nested.insert(rel.clone());
                 }
             }
 
@@ -105,7 +105,6 @@ pub(super) fn validate_orphaned_skill_files(
         return;
     }
 
-    let noise = traversal::SkillScriptNoiseFilter::discover();
     let python_test_sources = repository_python_test_sources(exclude);
 
     for entry in traversal::shallow_directories(dir, Path::new("."), None).entries {
@@ -139,7 +138,10 @@ pub(super) fn validate_orphaned_skill_files(
         .entries
         .into_iter()
         .filter(|script| !exclude.is_excluded(&script.display))
-        .filter(|script| !noise.is_noise(&script.path, &script.display))
+        // Git-ignored assets are already absent from the walk; conventional
+        // interpreter caches have no ignore entry of their own, so they are
+        // still filtered here.
+        .filter(|script| !traversal::is_cache_artifact(&script.path))
         .map(|script| {
             let relative = traversal::display_path(&path, &script.path);
             let basename = script
@@ -574,10 +576,10 @@ fn harness_references_asset(
     if script_referenced(content, &target.relative, &target.basename, unique_basename) {
         return true;
     }
-    if let Some(stripped) = target.relative.strip_prefix("scripts/") {
-        if path_token_referenced(content, stripped) {
-            return true;
-        }
+    if let Some(stripped) = target.relative.strip_prefix("scripts/")
+        && path_token_referenced(content, stripped)
+    {
+        return true;
     }
     let Some(referrer_dir) = referrer.path.parent() else {
         return false;

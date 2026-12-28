@@ -241,6 +241,38 @@ fn text_has_literal_terminal_control(bytes: &[u8]) -> bool {
         .any(|byte| byte.is_ascii_control() && *byte != b'\n')
 }
 
+/// The text rendering a JSON diagnostic must produce after its
+/// `severity[code/name]: ` prefix (issue #675): the structured location as
+/// `path:line: `, or `path: ` when the finding proves no line, followed by the
+/// message with any locator the rule restated removed.
+fn expected_text_message(diagnostic: &serde_json::Value) -> String {
+    let message = diagnostic["message"].as_str().unwrap();
+    let Some(path) = diagnostic["subject_path"].as_str() else {
+        return terminal_sanitized_message(message);
+    };
+    let line = diagnostic["location"]["start"]["line"].as_u64();
+    // The path is repository-controlled text, so it is sanitized for the
+    // terminal exactly as the message is.
+    let locator = match line {
+        Some(line) => format!("{}:{line}: ", terminal_sanitized_message(path)),
+        None => format!("{}: ", terminal_sanitized_message(path)),
+    };
+    let body = match message.strip_prefix(path) {
+        Some(rest) => {
+            let rest = match line {
+                Some(line) => rest.strip_prefix(&format!(":{line}")).unwrap_or(rest),
+                None => rest,
+            };
+            match rest.strip_prefix(':').unwrap_or(rest).strip_prefix(' ') {
+                Some(stripped) => stripped,
+                None => message,
+            }
+        }
+        None => message,
+    };
+    format!("{locator}{}", terminal_sanitized_message(body))
+}
+
 fn terminal_sanitized_message(message: &str) -> String {
     message
         .chars()
@@ -3451,6 +3483,63 @@ fn cli_commonmark_structure_boundaries_preserve_real_xml_diagnostics() {
 }
 
 #[test]
+fn markdown_placeholder_regression_xml_spans_preserve_real_errors_in_every_mode() {
+    for relative in [
+        "CLAUDE.md",
+        ".claude/skills/demo/SKILL.md",
+        ".claude/agents/demo.md",
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        init_git(tmp.path());
+        let path = tmp.path().join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let clean = concat!(
+            "---\nname: demo\ndescription: Use when checking Markdown placeholders.\n---\n\n",
+            "<brief>\nClone into `<dir>/repo` and run `make check`.\n</brief>\n\n",
+            "<brief>\n\nThen run `<tool>/x <dir>/repo\n<dir>/d <user> </fake>`, ok.\n</brief>\n",
+        );
+        let broken = format!("{clean}<open>\n</wrong>\n</orphan>\n<unclosed>\n");
+        for mode in [None, Some("--pedantic"), Some("--all")] {
+            let mut arguments = vec!["--format", "json", "--only", "X003,X004,X005"];
+            arguments.extend(mode);
+            arguments.push(".");
+            std::fs::write(&path, clean).unwrap();
+            let output = run_in(tmp.path(), &arguments);
+            assert!(
+                output.status.success(),
+                "{relative} {mode:?}: {}",
+                stderr(&output)
+            );
+            assert_eq!(json(&output)["diagnostics"], serde_json::json!([]));
+
+            std::fs::write(&path, &broken).unwrap();
+            let output = run_in(tmp.path(), &arguments);
+            assert_eq!(output.status.code(), Some(i32::from(mode.is_some())));
+            let report = json(&output);
+            let diagnostics = report["diagnostics"].as_array().unwrap();
+            assert_eq!(
+                diagnostics.len(),
+                3,
+                "{relative} {mode:?}: {diagnostics:#?}"
+            );
+            for (finding, (code, line)) in
+                diagnostics
+                    .iter()
+                    .zip([("X003", 18), ("X004", 16), ("X005", 17)])
+            {
+                assert_eq!(finding["code"], code);
+                assert_eq!(finding["subject_path"], relative);
+                assert_eq!(finding["location"]["start"]["line"], line);
+                assert_eq!(
+                    finding["severity"],
+                    if mode.is_some() { "error" } else { "warning" }
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn cli_l005_resolves_commonmark_escaped_destinations_with_authored_evidence() {
     let tmp = tempfile::tempdir().unwrap();
     init_git(tmp.path());
@@ -4388,6 +4477,107 @@ root-max-lines = 1
     }
 }
 
+/// Issue #675: whenever a finding has a location, the text output names it.
+/// The corpus holds the reported gaps (Q002, I003, L001, S006, S010, S073 had
+/// no line; G002 had no file) next to rules that already printed `path:line:`,
+/// and the assertion is general: every text line must equal the locator
+/// projected from that finding's own structured location.
+#[test]
+fn text_output_locates_every_finding_from_its_structured_location() {
+    let tmp = tempfile::tempdir().unwrap();
+    init_git(tmp.path());
+    let root = tmp.path();
+
+    std::fs::write(
+        root.join("AGENTS.md"),
+        "# AGENTS.md\n\nWorking rules for agents in this repo.\n\n## Releases\n\n- Never tag by hand; never move or delete a tag. The `release` job cuts the tag after a\n  merge that changes `src/**`.\n- Never put `release::major` on an MR. It cut `v1.0.0` from `v0` once.\n- The label goes on before the merge: one added after the tag is cut does nothing.\n- Whoever cut the release runs the `/notify` skill from a checkout of this repo, with\n  its steps in `scripts/notify/` and their tests in `tests/`.\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("CLAUDE.md"), "# CLAUDE.md\n\n@docs/missing.md\n").unwrap();
+
+    for (directory, name, body) in [
+        ("Bad_Name", "Bad_Name", "body\n"),
+        ("s", "other", "body\n"),
+        ("t", "t", "\nSee [the rules](../../../CLAUDE.md).\n"),
+    ] {
+        let skill = root.join(".claude/skills").join(directory);
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(
+            skill.join("SKILL.md"),
+            format!(
+                "---\nname: {name}\ndescription: Checks one reported location gap. Use when testing locations.\n---\n{body}"
+            ),
+        )
+        .unwrap();
+    }
+
+    // A G002 source: the reference is missing, and the finding's file is the
+    // script that holds it, which the text output never used to print.
+    let tests = root.join(".claude/skills/t/tests");
+    std::fs::create_dir_all(&tests).unwrap();
+    std::fs::write(
+        tests.join("run.sh"),
+        "#!/bin/sh\nset -eu\n. \"scripts/missing/lib.sh\"\n",
+    )
+    .unwrap();
+
+    let text = run_in(root, &["."]);
+    let machine = run_in(root, &["--format", "json", "."]);
+
+    let diagnostic_pattern = Regex::new(r"^(error|warning)\[([^/]+)/([^]]+)\]: (.*)$").unwrap();
+    let text_diagnostics: Vec<_> = stderr(&text)
+        .lines()
+        .filter_map(|line| diagnostic_pattern.captures(line))
+        .map(|captures| (captures[2].to_owned(), captures[4].to_owned()))
+        .collect();
+
+    let report = json(&machine);
+    let json_diagnostics: Vec<_> = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|diagnostic| {
+            (
+                diagnostic["code"].as_str().unwrap().to_owned(),
+                expected_text_message(diagnostic),
+            )
+        })
+        .collect();
+    assert_eq!(text_diagnostics, json_diagnostics);
+
+    for (diagnostic, (code, rendered)) in report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(&text_diagnostics)
+    {
+        let Some(path) = diagnostic["subject_path"].as_str() else {
+            continue;
+        };
+        let expected_prefix = match diagnostic["location"]["start"]["line"].as_u64() {
+            Some(line) => format!("{path}:{line}: "),
+            None => format!("{path}: "),
+        };
+        assert!(
+            rendered.starts_with(&expected_prefix),
+            "{code}: text output must start with {expected_prefix:?}, got {rendered:?}"
+        );
+    }
+
+    let reported_codes: std::collections::BTreeSet<_> = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|diagnostic| diagnostic["code"].as_str().unwrap())
+        .collect();
+    for code in ["Q002", "I003", "L001", "S006", "S010", "S073", "G002"] {
+        assert!(
+            reported_codes.contains(code),
+            "the corpus must still exercise {code}: {reported_codes:?}"
+        );
+    }
+}
+
 #[test]
 fn text_and_json_render_the_same_classified_diagnostics() {
     let tmp = tempfile::tempdir().unwrap();
@@ -4467,7 +4657,7 @@ fn text_and_json_render_the_same_classified_diagnostics() {
                 diagnostic["severity"].as_str().unwrap().to_owned(),
                 diagnostic["code"].as_str().unwrap().to_owned(),
                 diagnostic["name"].as_str().unwrap().to_owned(),
-                terminal_sanitized_message(diagnostic["message"].as_str().unwrap()),
+                expected_text_message(diagnostic),
             )
         })
         .collect();
@@ -7688,6 +7878,60 @@ fn inline_path_rules_share_clean_normalized_and_fence_aware_behavior() {
 }
 
 #[test]
+fn markdown_placeholder_regression_elisions_share_i003_d005_behavior() {
+    let tmp = tempfile::tempdir().unwrap();
+    init_git(tmp.path());
+    std::fs::create_dir(tmp.path().join("src")).unwrap();
+    std::fs::create_dir(tmp.path().join("docs")).unwrap();
+    std::fs::write(tmp.path().join("present.md"), "present\n").unwrap();
+    let path = tmp.path().join("AGENTS.md");
+    let clean = "# Agents\n\nRun `make check` before you finish. Code lives in `src/`.\nImport packages as `.../example-module/src` and pin includes as `tools/…@`.\nSee `docs/.../guide.md`, `docs/...`, `docs/…/guide.md`, `docs/prefix…suffix.md`, and `docs\\...\\guide.md`.\n";
+    let real_paths = [
+        "docs/missing.md",
+        "docs/../present.md",
+        "docs/report...md",
+        "docs/...literal.md",
+        "docs/....",
+    ];
+    let broken = format!(
+        "{clean}See {}.\n",
+        real_paths.map(|path| format!("`{path}`")).join(", ")
+    );
+    for mode in [None, Some("--pedantic"), Some("--all")] {
+        let mut arguments = vec!["--format", "json", "--only", "I003,D005"];
+        arguments.extend(mode);
+        arguments.push(".");
+        std::fs::write(&path, clean).unwrap();
+        let output = run_in(tmp.path(), &arguments);
+        assert!(output.status.success(), "{mode:?}: {}", stderr(&output));
+        assert_eq!(json(&output)["diagnostics"], serde_json::json!([]));
+
+        std::fs::write(&path, &broken).unwrap();
+        let output = run_in(tmp.path(), &arguments);
+        assert_eq!(output.status.code(), Some(i32::from(mode.is_some())));
+        let report = json(&output);
+        let diagnostics = report["diagnostics"].as_array().unwrap();
+        assert_eq!(diagnostics.len(), 2 * real_paths.len(), "{diagnostics:#?}");
+        for code in ["I003", "D005"] {
+            let findings: Vec<_> = diagnostics
+                .iter()
+                .filter(|finding| finding["code"] == code)
+                .collect();
+            assert_eq!(findings.len(), real_paths.len());
+            for (finding, expected_path) in findings.iter().zip(real_paths) {
+                assert_eq!(finding["evidence"], expected_path);
+                assert_eq!(finding["subject_path"], "AGENTS.md");
+                assert_eq!(finding["location"]["start"]["line"], 6);
+                assert_eq!(
+                    finding["severity"],
+                    if mode.is_some() { "error" } else { "warning" }
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn inline_path_marker_is_documented_as_d005_only() {
     let tmp = tempfile::tempdir().unwrap();
     init_git(tmp.path());
@@ -9532,6 +9776,40 @@ fn diagnostic_transports_escape_authored_control_bytes() {
     );
 }
 
+/// The subject path is repository-controlled text that the text output now
+/// renders as a locator, so it passes through the same escaping as a message.
+#[cfg(unix)]
+#[test]
+fn text_locators_escape_control_bytes_in_repository_paths() {
+    let tmp = tempfile::tempdir().unwrap();
+    init_git(tmp.path());
+    let skill = tmp.path().join(".claude/skills/de\u{1b}[31mmo");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: demo\ndescription: Use when checking that a control byte in a path stays escaped\n---\nBody.\n",
+    )
+    .unwrap();
+
+    let text = run_in(tmp.path(), &["--only", "S006", "."]);
+    assert_text_diagnostic_is_terminal_safe(&text, "S006");
+    let rendered = stderr(&text);
+    assert!(
+        rendered.contains(r"\u{1b}"),
+        "the locator must show the escape: {rendered}"
+    );
+
+    let machine = run_in(tmp.path(), &["--format", "json", "--only", "S006", "."]);
+    let report = json_document(&machine);
+    assert!(
+        report["diagnostics"][0]["subject_path"]
+            .as_str()
+            .unwrap()
+            .contains('\u{1b}'),
+        "JSON keeps the authored subject path"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn rejected_paths_do_not_disclose_outside_canonical_identity() {
@@ -9851,4 +10129,253 @@ fn equivalent_repository_creation_orders_have_identical_reports() {
         .map(|path| path.split('/').next().unwrap())
         .collect();
     assert!(subjects.len() >= 2, "{subjects:?}: {report}");
+}
+
+/// The #685 layout: every agent file lives in one project directory below a
+/// Git top level that holds none.
+fn write_nested_project(top: &std::path::Path) {
+    init_git(top);
+    for (path, content) in [
+        ("sub/CLAUDE.md", "# Agents\n\nNever push to main.\n"),
+        ("sub/pkg/CLAUDE.md", "# Agents\n\nNever push to main.\n"),
+        (
+            "sub/.claude/skills/demo/SKILL.md",
+            "---\nname: wrong\ndescription: A skill. Use when testing.\n---\nbody\n",
+        ),
+    ] {
+        let path = top.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+}
+
+fn diagnostic_pairs(report: &Value) -> Vec<(String, String)> {
+    let mut pairs: Vec<(String, String)> = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|diagnostic| {
+            (
+                diagnostic["code"].as_str().unwrap().to_string(),
+                diagnostic["subject_path"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+            )
+        })
+        .collect();
+    pairs.sort();
+    pairs
+}
+
+#[test]
+fn nested_claude_md_is_linted_from_a_git_top_that_holds_no_agent_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_nested_project(tmp.path());
+
+    let report = json(&run_in(tmp.path(), &["--format", "json", "."]));
+    assert_eq!(report["status"], "errors", "{report}");
+    assert_eq!(
+        diagnostic_pairs(&report),
+        [
+            ("Q002".to_string(), "sub/CLAUDE.md".to_string()),
+            ("Q002".to_string(), "sub/pkg/CLAUDE.md".to_string()),
+        ]
+    );
+
+    // The nested .claude/ is read only from its own root, and the run says so.
+    assert_eq!(report["notices"][0]["kind"], "nested-configuration");
+    assert!(
+        report["notices"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("not linted: sub/.claude;"),
+        "{report}"
+    );
+
+    let text = run_in(tmp.path(), &["."]);
+    assert_eq!(text.status.code(), Some(1));
+    assert!(!String::from_utf8_lossy(&text.stdout).contains("Nothing to lint"));
+    assert!(stderr(&text).contains("error[Q002/prompt-negative-only]: sub/pkg/CLAUDE.md:3"));
+    assert!(
+        stderr(&text)
+            .contains("warning: agent configuration below the root was not linted: sub/.claude;")
+    );
+}
+
+#[test]
+fn a_path_below_the_git_top_is_linted_as_a_root_of_its_own() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_nested_project(tmp.path());
+    let expected = [
+        ("Q002".to_string(), "CLAUDE.md".to_string()),
+        ("Q002".to_string(), "pkg/CLAUDE.md".to_string()),
+        (
+            "S006".to_string(),
+            ".claude/skills/demo/SKILL.md".to_string(),
+        ),
+    ];
+
+    for (cwd, target) in [
+        (tmp.path().to_path_buf(), "sub"),
+        (tmp.path().join("sub"), "."),
+    ] {
+        let report = json(&run_in(&cwd, &["--format", "json", target]));
+        assert_eq!(diagnostic_pairs(&report), expected, "{target}: {report}");
+        assert!(
+            report["notices"].as_array().unwrap().is_empty(),
+            "a Git subdirectory is not a fallback root: {report}"
+        );
+    }
+
+    // The subdirectory's own agent-lint.toml governs the run.
+    std::fs::write(
+        tmp.path().join("sub/agent-lint.toml"),
+        "[lint]\n[[lint.overrides]]\nfiles = [\"pkg/CLAUDE.md\"]\nsuppress = [\"Q002\"]\n",
+    )
+    .unwrap();
+    let report = json(&run_in(tmp.path(), &["--format", "json", "sub"]));
+    assert_eq!(
+        diagnostic_pairs(&report),
+        [expected[0].clone(), expected[2].clone()],
+        "{report}"
+    );
+}
+
+#[test]
+fn a_subdirectory_root_still_honors_git_ignore_rules() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_nested_project(tmp.path());
+    std::fs::write(tmp.path().join(".gitignore"), "sub/generated/\n").unwrap();
+    let ignored = tmp.path().join("sub/generated/CLAUDE.md");
+    std::fs::create_dir_all(ignored.parent().unwrap()).unwrap();
+    std::fs::write(&ignored, "# Agents\n\nNever push to main.\n").unwrap();
+
+    let report = json(&run_in(tmp.path(), &["--format", "json", "sub"]));
+    assert_eq!(
+        diagnostic_pairs(&report),
+        [
+            ("Q002".to_string(), "CLAUDE.md".to_string()),
+            ("Q002".to_string(), "pkg/CLAUDE.md".to_string()),
+            (
+                "S006".to_string(),
+                ".claude/skills/demo/SKILL.md".to_string(),
+            ),
+        ],
+        "generated/CLAUDE.md is ignored by the top-level .gitignore: {report}"
+    );
+}
+
+#[test]
+fn nothing_to_lint_warns_about_nested_configuration_it_left_unread() {
+    let tmp = tempfile::tempdir().unwrap();
+    init_git(tmp.path());
+    for dir in ["sub/.claude/skills/demo", "tools/.codex", "empty/.claude"] {
+        std::fs::create_dir_all(tmp.path().join(dir)).unwrap();
+    }
+    std::fs::write(
+        tmp.path().join("sub/.claude/skills/demo/SKILL.md"),
+        "---\nname: wrong\ndescription: A skill. Use when testing.\n---\nbody\n",
+    )
+    .unwrap();
+    std::fs::write(tmp.path().join("tools/.codex/config.toml"), "model = 'x'\n").unwrap();
+
+    let text = run_in(tmp.path(), &["."]);
+    assert_eq!(text.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&text.stdout).contains("Nothing to lint"));
+    assert!(
+        stderr(&text).contains(
+            "warning: agent configuration below the root was not linted: sub/.claude, tools/.codex;"
+        ),
+        "{}",
+        stderr(&text)
+    );
+
+    let report = json(&run_in(tmp.path(), &["--format", "json", "."]));
+    assert_eq!(report["status"], "warnings", "{report}");
+    assert_eq!(report["notices"][0]["kind"], "nested-configuration");
+    assert_eq!(report["notices"][0]["severity"], "warning");
+
+    // A configuration file reaches the second no-work exit; its exclusions
+    // decide which nested directories are reported.
+    std::fs::write(
+        tmp.path().join("agent-lint.toml"),
+        "[lint]\nexclude = [\"tools/**\"]\n",
+    )
+    .unwrap();
+    let text = run_in(tmp.path(), &["."]);
+    assert_eq!(text.status.code(), Some(0));
+    assert!(
+        stderr(&text).contains("not linted: sub/.claude;"),
+        "{}",
+        stderr(&text)
+    );
+
+    // An empty repository stays silent.
+    let empty = tempfile::tempdir().unwrap();
+    init_git(empty.path());
+    let text = run_in(empty.path(), &["."]);
+    assert_eq!(text.status.code(), Some(0));
+    assert!(stderr(&text).is_empty(), "{}", stderr(&text));
+}
+
+#[test]
+fn a_subdirectory_root_with_nothing_to_lint_warns_that_it_skipped_the_top() {
+    let tmp = tempfile::tempdir().unwrap();
+    init_git(tmp.path());
+    std::fs::create_dir_all(tmp.path().join(".claude/skills/demo")).unwrap();
+    std::fs::write(
+        tmp.path().join(".claude/skills/demo/SKILL.md"),
+        "---\nname: wrong\ndescription: A skill. Use when testing.\n---\nbody\n",
+    )
+    .unwrap();
+    let app = tmp.path().join("src/app");
+    std::fs::create_dir_all(&app).unwrap();
+
+    let text = run_in(&app, &[]);
+    assert_eq!(text.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&text.stdout).contains("Nothing to lint"));
+    assert!(
+        stderr(&text).contains("warning: the root is a subdirectory of a Git work tree"),
+        "{}",
+        stderr(&text)
+    );
+
+    let report = json(&run_in(&app, &["--format", "json"]));
+    assert_eq!(report["status"], "warnings", "{report}");
+    assert_eq!(report["notices"][0]["kind"], "repository-root");
+
+    // The same run from the top lints the configuration.
+    let report = json(&run_in(tmp.path(), &["--format", "json"]));
+    assert_eq!(
+        diagnostic_pairs(&report),
+        [(
+            "S006".to_string(),
+            ".claude/skills/demo/SKILL.md".to_string()
+        )]
+    );
+}
+
+#[test]
+fn a_file_path_is_a_setup_error_not_a_git_fallback() {
+    let tmp = tempfile::tempdir().unwrap();
+    init_git(tmp.path());
+    std::fs::write(tmp.path().join("CLAUDE.md"), "# Agents\n").unwrap();
+
+    let text = run_in(tmp.path(), &["CLAUDE.md"]);
+    assert_eq!(text.status.code(), Some(2));
+    assert!(
+        stderr(&text).contains("PATH must be a directory"),
+        "{}",
+        stderr(&text)
+    );
+    assert!(
+        !stderr(&text).contains("not a git repository"),
+        "{}",
+        stderr(&text)
+    );
+
+    let report = json_document(&run_in(tmp.path(), &["--format", "json", "CLAUDE.md"]));
+    assert_eq!(report["status"], "usage-error");
+    assert_eq!(report["notices"][0]["kind"], "setup");
 }

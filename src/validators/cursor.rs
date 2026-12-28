@@ -260,10 +260,10 @@ fn validate_project_rules(
                 &format!("{path}: Cursor project rules must use the .mdc extension"),
                 DiagnosticMetadata::default().with_suggestion(format!("rename to {renamed_path}")),
             );
-        } else if let Ok(content) = fs::read_to_string(&entry.path) {
-            if extension == Some("mdc") {
-                validate_rule_file(diag, &path, &content, prompt_pass);
-            }
+        } else if let Ok(content) = fs::read_to_string(&entry.path)
+            && extension == Some("mdc")
+        {
+            validate_rule_file(diag, &path, &content, prompt_pass);
         }
     }
 }
@@ -349,14 +349,10 @@ fn quote_globs_suggestion(globs_line: &str) -> Option<String> {
 /// Reduce a YAML parser failure to its constraint: parser-relative coordinates
 /// are stripped (the diagnostic carries a structured file location instead)
 /// and messages that embed a possible secret collapse to a stable constraint.
-/// The wrapper-form strip is owned by `frontmatter::strip_parser_location_prefix`;
-/// only the colon-less trailing form of anchor/alias errors is Cursor-local.
+/// Every coordinate form, including the colon-less trailing one, is stripped by
+/// the shared `frontmatter::strip_parser_location_prefix`.
 fn cursor_rule_yaml_constraint(raw_message: &str) -> String {
-    static TRAILING_LOCATION: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"\s+at line \d+, column \d+$").expect("cursor yaml trailing-location regex")
-    });
     let unwrapped = frontmatter::strip_parser_location_prefix(raw_message);
-    let unwrapped = TRAILING_LOCATION.replace(&unwrapped, "");
     yaml_parse_constraint(unwrapped.trim())
 }
 
@@ -374,8 +370,8 @@ fn report_rule_yaml_error(
     yaml_line: Option<usize>,
     yaml_column: Option<usize>,
 ) {
-    // Position-less failures such as duplicate keys anchor at the opening
-    // delimiter, keeping every CU003 located.
+    // A parser failure that reports no position at all still anchors at the
+    // opening delimiter, keeping every CU003 located.
     let mut metadata =
         DiagnosticMetadata::default().with_location(match (yaml_line, yaml_column) {
             (Some(line), Some(column)) => SourceSpan::point(line.saturating_add(1), column),
@@ -1765,6 +1761,39 @@ mod tests {
 
     #[test]
     #[serial_test::serial]
+    fn rule_yaml_errors_never_leak_parser_coordinates() {
+        // CU003 is pinned here because it shares the coordinate strip with X001:
+        // a change to `frontmatter::strip_parser_location_prefix` must not alter
+        // the message CU003 already renders.
+        let cases = [
+            (
+                "---\ndescription: first\ndescription: second\n---\nBody.\n",
+                ".cursor/rules/case.mdc: frontmatter is not valid YAML: description: duplicate \
+                 key \"description\"",
+                3,
+            ),
+            (
+                "---\n1: a\n\"1\": b\n---\nBody.\n",
+                ".cursor/rules/case.mdc: frontmatter is not valid YAML: 1: distinct mapping keys \
+                 collide after string conversion: 1 (e.g. `1` and `\"1\"`, or `true` and \
+                 `\"true\"`)",
+                3,
+            ),
+        ];
+        for (content, expected_message, expected_line) in cases {
+            let diagnostics = rule_cu_diagnostics(content);
+            let diagnostic = diagnostics
+                .iter()
+                .find(|item| item.rule == LintRule::CursorRuleFrontmatterInvalid)
+                .unwrap_or_else(|| panic!("expected CU003 for {content:?}: {diagnostics:?}"));
+            assert_eq!(diagnostic.message, expected_message);
+            let location = diagnostic.location.expect("CU003 carries a location");
+            assert_eq!(location.start().line_number(), expected_line);
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
     fn unquoted_glob_anchor_errors_carry_the_quote_suggestion() {
         for (globs, quoted) in [
             ("*.ts", "globs: \"*.ts\""),
@@ -1874,13 +1903,13 @@ mod tests {
         assert_eq!(missing[0].location.unwrap().start().line_number(), 1);
         assert!(missing[0].suggestion.is_some());
 
-        // Position-less parser failures (duplicate keys) anchor at the
-        // opening delimiter instead of shipping without a location.
+        // Duplicate keys carry the offending key's own position, so CU003
+        // anchors on the repeated key rather than the opening delimiter.
         let duplicate =
             rule_cu_diagnostics("---\ndescription: One\ndescription: Two\n---\nBody.\n");
         assert_eq!(duplicate.len(), 1, "{duplicate:?}");
         assert_eq!(duplicate[0].rule, LintRule::CursorRuleFrontmatterInvalid);
-        assert_eq!(duplicate[0].location.unwrap().start().line_number(), 1);
+        assert_eq!(duplicate[0].location.unwrap().start().line_number(), 3);
     }
 
     #[test]

@@ -10,7 +10,6 @@ use crate::live_instructions::{
 };
 use crate::markdown::{MarkdownDocument, MarkdownHeading};
 use crate::rules::LintRule;
-use crate::traversal;
 use crate::validators::common::{
     NEVER_INVENT_PROHIBITION, bound_or_fallback_ranges, has_bound_or_fallback,
     normalize_emphasis_for_gates, sentence_ranges,
@@ -440,13 +439,12 @@ fn alternative_sentence_is_operative(sentence: &str) -> bool {
     if subject_modal_prefix(core) {
         return true;
     }
-    if let Some((setup, directive)) = core.split_once(',') {
-        if SETUP_CLAUSE_OPENERS
+    if let Some((setup, directive)) = core.split_once(',')
+        && SETUP_CLAUSE_OPENERS
             .iter()
             .any(|opener| strip_leading_word(setup.trim(), opener).is_some())
-        {
-            return alternative_sentence_is_operative(directive);
-        }
+    {
+        return alternative_sentence_is_operative(directive);
     }
     let core = LEADING_ALTERNATIVE_ADVERBS
         .iter()
@@ -702,14 +700,7 @@ pub(crate) fn validate_claude_md_with_prompt_pass(
     exclude: &ExcludeSet,
     prompt_pass: &mut PromptContentPass,
 ) {
-    for entry in traversal::recursive_files(Path::new("."), Path::new("."), Some(exclude)).entries {
-        if entry
-            .path
-            .file_name()
-            .is_none_or(|name| name != "CLAUDE.md")
-        {
-            continue;
-        }
+    for entry in crate::platforms::claude_md_candidates(exclude) {
         let path = entry.display;
         let Ok(claude) = fs::read_to_string(&entry.path) else {
             continue;
@@ -1494,13 +1485,9 @@ fn clause_starts_with_directive(lower: &str, directive_verbs: &[&str]) -> bool {
     {
         words.next();
     }
-    if words
+    words
         .peek()
         .is_some_and(|word| directive_verbs.contains(word))
-    {
-        return true;
-    }
-    false
 }
 
 fn directive_targets_non_response_artifact(lower: &str, directive_verbs: &[&str]) -> bool {

@@ -4,7 +4,8 @@
 - Validates `.claude/`, `.claude-plugin/`, `.cursor/`, `.cursorrules`,
   `.codex/`, `.codex-plugin/`, `AGENTS.md`, `.agents/skills/`, and MCP
   configuration.
-- Implemented in Rust, and fully configurable.
+- Implemented in Rust (minimum supported Rust version 1.100.1), and fully
+  configurable.
 
 ## Features
 
@@ -30,7 +31,7 @@ The recommended ways to use agent-lint are via
 ```yaml
 - uses: zhupanov/agent-lint@v4
   with:
-    version: "4.0.3"
+    version: "4.0.9"
     path: "."
 ```
 
@@ -44,12 +45,12 @@ Add to your `.pre-commit-config.yaml`:
 ```yaml
 repos:
   - repo: https://github.com/zhupanov/agent-lint
-    rev: v4.0.3  # pin to exact version
+    rev: v4.0.9  # pin to exact version
     hooks:
       - id: agent-lint
 ```
 
-> **Pin to an exact version** (e.g., `rev: v4.0.3`) to protect your
+> **Pin to an exact version** (e.g., `rev: v4.0.9`) to protect your
 > workflow from breaking changes. agent-lint is under active development
 > and minor/patch releases may change lint behavior. Run
 > `pre-commit autoupdate` when you are ready to upgrade.
@@ -65,14 +66,15 @@ and caches it. Pass CLI flags via `args`:
 ### Install or upgrade on macOS
 
 Clone this repository, authenticate the GitHub CLI, and run the release
-installer from the repository root in a terminal:
+installer from the repository root in a terminal, without `sudo`:
 
 ```bash
-sudo .claude/skills/upgrade-agent-lint/scripts/upgrade-agent-lint.sh
+.claude/skills/upgrade-agent-lint/scripts/upgrade-agent-lint.sh
 ```
 
 The command downloads and verifies the latest published release before
-installing it to `/usr/local/bin/agent-lint`. Run the same command to upgrade.
+installing it to `/usr/local/bin/agent-lint`. It asks for your password only
+if that directory is not writable by you. Run the same command to upgrade.
 
 ### CLI
 
@@ -80,9 +82,10 @@ installing it to `/usr/local/bin/agent-lint`. Run the same command to upgrade.
 agent-lint [OPTIONS] [PATH]
 ```
 
-If `PATH` is omitted, the current directory is used. The tool detects the
-repo root and selects Basic or Plugin mode automatically based on the
-configuration it finds.
+If `PATH` is omitted, the current directory is used. `PATH` is the root of the
+run, so a monorepo project directory below the Git top level is linted with its
+own `.claude/` and `agent-lint.toml`. The tool selects Basic or Plugin mode
+automatically based on the configuration it finds.
 
 See [CLI Reference](docs/cli.md) for flags, exit codes, autofix, focused
 `--only` runs, and machine-readable output. Use
@@ -96,7 +99,7 @@ Agent Lint ships 294 rules organized into 19 code-prefix categories. A category
 is one rule-code prefix in the registry (for example, `S`, `CX`, or `I`).
 
 | Category | Prefix | Rules | Description |
-|----------|--------|-------|-------------|
+| --- | --- | --- | --- |
 | Manifest | M | 24 | `plugin.json` and `marketplace.json` validation, component path safety |
 | Hooks | H | 26 | `hooks.json` / `settings.json` hook paths and hook object schema |
 | Skills | S | 68 | Skill frontmatter, prompt contracts, execution fields, descriptions, shell fences, security |
@@ -123,11 +126,12 @@ rules, see **[docs/rules.md](docs/rules.md)**.
 ### Lint Modes
 
 | Mode | Trigger | Scope |
-|------|---------|-------|
+| --- | --- | --- |
 | **Basic** | Claude, Cursor, Codex, or MCP configuration is present | Detected platform configuration plus always-mode Claude rules |
 | **Plugin** | `.claude-plugin/` directory exists | All registered rules including manifest, agents, hygiene, MCP, and plugin-only S- and L-rules |
 
-If no supported agent or MCP configuration exists, the tool prints "Nothing to lint" and exits 0.
+If no supported agent or MCP configuration exists, the tool prints "Nothing to lint" and exits 0,
+warning about any agent configuration directory below the root that it left unread.
 
 ## Scope and Non-Goals
 
@@ -142,7 +146,7 @@ tool, command, or deployment.
 
 ## Configuration
 
-Agent Lint reads an optional **`agent-lint.toml`** from the repository root
+Agent Lint reads an optional **`agent-lint.toml`** from the analysis root (`PATH`)
 to suppress, promote, or downgrade rules, suppress selected rules for matching
 files, and exclude files from every applicable validator.
 
@@ -162,7 +166,7 @@ See [Configuration docs](docs/configuration.md) for the full reference.
 ## Documentation
 
 | Document | Description |
-|----------|-------------|
+| --- | --- |
 | [Rules Reference](docs/rules.md) | Complete rule table with codes, names, defaults, and auto-fixable rules |
 | [CLI Reference](docs/cli.md) | Flags, exit codes, `--only`, diagnostic formats, `--autofix`, and utility commands |
 | [JSON Output](docs/json-output.md) | Versioned machine-readable diagnostic schema and examples |

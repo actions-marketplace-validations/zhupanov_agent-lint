@@ -42,6 +42,68 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A `CLAUDE.md` below the root now selects Basic mode on its own, as a nested
+  `AGENTS.md` already did, so a monorepo whose agent files all live in one
+  project directory is linted instead of printing "Nothing to lint" and
+  exiting 0. Detection and CLAUDE.md prompt validation share one inventory
+  (#685).
+- Every run now warns and names any `.claude/` or `.codex/` directory below the
+  root that holds an included file, since both are read only at the root; a run
+  that finds nothing to lint also names nested `.cursor/` and `.claude-plugin/`
+  directories (`nested-configuration` notice in JSON output) (#685).
+- X001 no longer leaks the parser's YAML-relative `at line N, column M` beside
+  the diagnostic's own file-relative line. noyalib 0.0.60 added duplicate-key
+  and key-collision errors whose `Display` ends with a colon-less trailing
+  location that `strip_parser_location_prefix` did not match; that strip now
+  lives in the shared helper instead of only in the Cursor validator, so X001
+  and CU003 render the same single-authority message (#681).
+- `apply-bump.sh` now rewrites version pins in every release-example document
+  (`README.md`, `docs/github-action.md`, `docs/development.md`) rather than
+  `README.md` alone, so a release no longer lands with stale pins that fail
+  `release_examples_match_package_version_policy`. The script's
+  `RELEASE_EXAMPLE_DOCS` array is held to `RELEASE_EXAMPLE_DOCUMENTS` in
+  `src/documentation_consistency.rs` by the new
+  `release_example_documents_match_bump_script` test, so the checked set and the
+  rewritten set cannot drift apart again (#679).
+- `apply-bump.sh` no longer runs `cargo generate-lockfile`, which re-resolved the
+  whole dependency graph and let a version-only release commit silently ship
+  unreviewed transitive upgrades (239 `Cargo.lock` lines on v4.0.6). It now
+  rewrites only this package's own `version` line in `Cargo.lock` and proves
+  manifest/lockfile agreement with `cargo metadata --locked`, so the bump commit
+  touches exactly one lockfile line (#680).
+- Discovery skips git-ignored paths inside a Git repository, so git-ignored
+  instruction files, skills, and script assets are no longer linted. The
+  decision is Git's own, asked of `git check-ignore`: root and nested
+  `.gitignore`, `.git/info/exclude`, and `core.excludesFile` all participate,
+  a path below an ignored directory is ignored with it, and a tracked file is
+  never ignored however the patterns read. A tree with no Git repository, or a
+  run where Git cannot be executed, keeps the previous unfiltered behavior
+  (#674).
+- Text output names the file and line of every finding that has them, as
+  `severity[code/name]: path:line: message`, projected from the finding's
+  structured subject path and location instead of whatever each rule spelled
+  into its own message. Q002, I003, L001, S006, S010 and S073 printed no line,
+  and G002 printed no file; the JSON output is unchanged (#675).
+- G002--G004 parse `${VAR:?message}` as one shell token, so an expansion whose
+  operator word contains whitespace no longer leaves its tail
+  (`test}/core/scripts/lib`) to be probed as a relative script path. A
+  reference that starts with a parameter expansion stays unresolved, as
+  `${VAR}/...` already did (#673).
+- S044 (`mcp-tool-unqualified`) requires invocation grammar adjacent to the
+  backticked identifier instead of a context word anywhere on the same
+  physical line. A context word inside a code span, in a neighboring clause,
+  or used as a noun no longer reports a printed field name, and the result no
+  longer depends on where a paragraph wraps. Findings now carry their file and
+  line (#676).
+- X003--X005 ignore wrapped inline-code placeholders when a continuation line
+  starts with an HTML-like tag, including spans crossing a paragraph/HTML block
+  boundary and commands inside numbered lists (#670).
+- X003--X005 ignore inline-code placeholders inside XML/HTML prompt blocks,
+  including multiple-backtick and multiline spans, while preserving real tag
+  diagnostics and their source locations (#666).
+- I003 and D005 exclude elided inline-code paths containing an exact `...`
+  segment or a Unicode ellipsis, without weakening parent-traversal checks or
+  skipping literal filenames containing three dots (#667).
 - S030 (`orphaned-skill-files`) recognizes exact skill paths and unique
   basenames followed by a sentence period as Markdown ownership references,
   while still rejecting filename and child-path continuations such as
@@ -188,6 +250,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **BREAKING**: A `PATH` below the Git top level is now the analysis root itself, with its
+  own `.claude/`, `agent-lint.toml`, and root-relative output paths, instead of
+  being widened to the Git top level. Running from a subdirectory with no
+  `PATH` lints that subdirectory. Git ignore rules still apply below the top
+  (#685). When such a root finds nothing to lint, the run warns that
+  configuration outside it was not read. A `PATH` that is a file is now a
+  setup error ("PATH must be a directory") instead of a false "not a git
+  repository" warning followed by a failure to enter it.
 - M001 no longer fires for marketplace-only repositories (a repo with
   `.claude-plugin/marketplace.json` needs no `plugin.json`).
 - M004 accepts full Semantic Versioning 2.0.0 (pre-release and build metadata)

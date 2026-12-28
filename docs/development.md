@@ -3,8 +3,12 @@
 ## Prerequisites
 
 - [Rust](https://rustup.rs/) (toolchain pinned in `rust-toolchain.toml`,
-  auto-installed by `rustup`)
+  auto-installed by `rustup`). The minimum supported Rust version is
+  **1.100.1** (`rust-version` in `Cargo.toml`); the pinned toolchain is
+  the same release, so CI builds at the MSRV.
 - [pre-commit](https://pre-commit.com/) for local linters
+- [Node.js](https://nodejs.org/) ^22.22.2 or >=24.15.0 (the markdownlint
+  hook installs its npm dependencies with the system Node)
 - `jq` (used by the JSON lint hook)
 
 ## Setup
@@ -18,7 +22,7 @@ make setup   # runs: pre-commit install
 ## Makefile Targets
 
 | Target | Command | Description |
-|--------|---------|-------------|
+| --- | --- | --- |
 | `make lint` | `pre-commit run --all-files` | Explicit full-repository pre-commit check |
 | `make rust-check` | `bash scripts/rust-check.sh` | Run changed-target Rust Clippy validation |
 | `make fmt` | `cargo fmt -- --check` | Check Rust formatting |
@@ -175,13 +179,16 @@ Triggered only by `workflow_dispatch`, normally by the repository-local
 1. **build** -- cross-compiles for Linux (x86_64, aarch64 musl) and macOS
    (aarch64)
 2. **release** -- creates a GitHub Release with tarballs and checksums
-3. **floating-major promotion** -- after the workflow succeeds, moves the
-   floating `v4` tag forward so `@v4` action references resolve to the newest
-   4.x release
+3. **floating-major promotion** -- after the workflow succeeds, the release
+   skill runs `.claude/skills/release-agent-lint/scripts/promote-major-tag.sh`
+   locally to move the floating `v4` tag forward so `@v4` action references
+   resolve to the newest 4.x release; the script fails unless the remote tag
+   then peels to the release commit
 4. **local installation or upgrade** -- after publication, the release skill
-   tells the operator to run this command in a terminal, where interactive
-   `sudo` authorization is available:
+   tells the operator to run this command in their own terminal, without
+   `sudo`. The installer asks for a password only if the install directory
+   needs elevated permissions:
 
    ```bash
-   sudo .claude/skills/upgrade-agent-lint/scripts/upgrade-agent-lint.sh
+   .claude/skills/upgrade-agent-lint/scripts/upgrade-agent-lint.sh
    ```

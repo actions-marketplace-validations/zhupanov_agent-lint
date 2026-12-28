@@ -1,7 +1,9 @@
 # Configuration
 
-Agent Lint reads an optional **`agent-lint.toml`** file from the
-repository root.
+Agent Lint reads an optional **`agent-lint.toml`** file from the analysis
+root: the `PATH` argument, or the current directory when it is omitted. When
+`PATH` is below the Git top level, the `agent-lint.toml` there governs the run
+and one at the top level is not read.
 
 ## File Format
 
@@ -54,7 +56,7 @@ codex = false   # disable Codex checks even when Codex files exist
 ## Options
 
 | Key | Type | Description |
-|-----|------|-------------|
+| --- | --- | --- |
 | `suppress` | string array | Rules to suppress completely (no output, no exit code effect) |
 | `error` | string array | Rules to promote to error (overrides default severity) |
 | `warn` | string array | Rules to downgrade to warning (printed, but exit 0) |
@@ -101,7 +103,7 @@ as a reviewer panel assembled from agent and shared prompt files.
 Available caps are:
 
 | Scope | Line cap | Estimated-token cap | Content-token cap |
-|-------|----------|---------------------|-------------------|
+| --- | --- | --- | --- |
 | Configured roots only | `root-max-lines` | `root-max-tokens` | `root-max-content-tokens` |
 | Roots plus transitive mandatory Markdown references | `closure-max-lines` | `closure-max-tokens` | `closure-max-content-tokens` |
 | `conditional-sources` plus their transitive references | `conditional-max-lines` | `conditional-max-tokens` | `conditional-max-content-tokens` |
@@ -183,6 +185,18 @@ Unique Codex surfaces are
 `**/.agents/skills/**/SKILL.md` are shared surfaces. Discovery skips `.git` and
 conventional dependency/build directories (`node_modules`, `vendor`, `target`,
 `dist`, and `build`), and respects `[lint].exclude`.
+
+Inside a Git repository, discovery also skips git-ignored paths. The decision
+is Git's own, asked of `git check-ignore`, so every ignore source counts --
+`.gitignore` at the Git top level and in any directory along the way (including
+directories above an analysis root that is below the top level),
+`.git/info/exclude`, and `core.excludesFile` -- and a tracked file is never
+ignored, however the patterns read. A git-ignored instruction file, skill, or
+script asset is not configuration the repository ships, so no rule sees it: a
+tools clone under an ignored `.tools/` directory, or a personal skill under an
+ignored `.claude/skills/` entry, no longer fails the lint. Outside a Git
+repository, or when Git cannot be run, nothing is ignored on this basis, and
+`[lint].exclude` remains the way to skip paths there.
 
 ## Rule Identifiers
 
@@ -287,7 +301,14 @@ causes exit code 2.
 
 ## Diagnostic Output
 
+Each line is `severity[code/name]: location: message`. The location is the
+finding's subject path followed by its line when the rule proves one, and the
+path alone when it does not; a repository-wide finding has no location. The
+same subject path and line are the `subject_path` and `location` fields of
+`--format json`.
+
 ```text
-error[M001/plugin-json-missing]: .claude-plugin/plugin.json is missing
-warning[M002/plugin-json-invalid]: plugin.json is not valid JSON
+error[M001/plugin-json-missing]: .claude-plugin/plugin.json: is missing
+error[M002/plugin-json-invalid]: .claude-plugin/plugin.json:2: is not valid JSON: EOF while parsing an object at line 2 column 0
+error[Q002/prompt-negative-only]: AGENTS.md:7: operative negative instruction lacks a positive imperative in the same instruction scope (add one within 3 source lines)
 ```
